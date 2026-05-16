@@ -1,0 +1,23 @@
+# =============================================
+# R / RStudio
+# =============================================
+.Rproj.user/
+.Rhistory
+.Ruserdata
+
+# NOTE: data/thesis_workspace.RData is intentionally NOT ignored.
+# It is committed so the exact data and results behind the thesis
+# are preserved (Yahoo Finance price data can change over time).
+
+# =============================================
+# OS files
+# =============================================
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# =============================================
+# Editor / temp
+# =============================================
+*~
+*.tmp
