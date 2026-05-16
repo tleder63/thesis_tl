@@ -306,56 +306,88 @@ for (p in unique(event_data$period)) {
   }
 }
 
-# =============================================
-# PUBLICATION TABLE: MAIN RESULTS
-# =============================================
-# Table 1: Day-0 with orthogonalized shocks (ITB, XHB, VNQ)
-stargazer(reg1, reg4, reg5,
-          type = "text",
-          title = "Table 1: Effect of Monetary Policy Shocks on Housing Sector Abnormal Returns (Day 0)",
-          column.labels = c("ITB", "XHB", "VNQ"),
-          dep.var.labels = "Abnormal Return",
-          covariate.labels = c("MPS (orthogonalized)"),
-          se = list(
-            sqrt(diag(vcovHC(reg1, type = "HC1"))),
-            sqrt(diag(vcovHC(reg4, type = "HC1"))),
-            sqrt(diag(vcovHC(reg5, type = "HC1")))
-          ),
-          digits = 4,
-          no.space = TRUE
-)
+# ============================================================================
+#  H2 test: formal SUR-based Wald test of the cross-asset ranking (H2)
+#  Base R only. event_data already in workspace (141 events).
+# ============================================================================
 
-# Table 2: Two-day window (ITB, XHB, VNQ)
-stargazer(reg2, reg9, reg10,
-          type = "text",
-          title = "Table 2: Effect of Monetary Policy Shocks on Cumulative Abnormal Returns (Day 0 to +1)",
-          column.labels = c("ITB", "XHB", "VNQ"),
-          dep.var.labels = "Cumulative Abnormal Return",
-          covariate.labels = c("MPS (orthogonalized)"),
-          se = list(
-            sqrt(diag(vcovHC(reg2, type = "HC1"))),
-            sqrt(diag(vcovHC(reg9, type = "HC1"))),
-            sqrt(diag(vcovHC(reg10, type = "HC1")))
-          ),
-          digits = 4,
-          no.space = TRUE
-)
+## ---- 1. SUR engine (feasible GLS) + HC-robust joint covariance ----
+sur_same_X <- function(y_list, x, robust = TRUE) {
+  m <- length(y_list); n <- length(x)
+  X <- cbind(1, x); k <- ncol(X)
+  XtXinv <- solve(crossprod(X))
+  B <- sapply(y_list, function(y) XtXinv %*% crossprod(X, y))   # k x m
+  E <- sapply(seq_len(m), function(j) y_list[[j]] - X %*% B[, j]) # n x m
+  S <- crossprod(E) / n                                          # Sigma-hat
+  
+  if (!robust) {
+    V <- kronecker(S, XtXinv)
+  } else {
+    # Heteroskedasticity-robust (White/HC0-type) joint covariance of vec(B),
+    # consistent with the thesis's HC1 inference choice.
+    bread <- kronecker(diag(m), XtXinv)
+    meat  <- matrix(0, k * m, k * m)
+    for (i in seq_len(n)) {
+      xi <- X[i, ]
+      ei <- E[i, ]
+      gi <- as.vector(outer(xi, ei))            # (k*m) score for obs i
+      meat <- meat + tcrossprod(gi)
+    }
+    V <- bread %*% meat %*% bread
+    V <- V * n / (n - k)                        # HC1-style finite-sample scale
+  }
+  nm <- as.vector(outer(c("int", "slope"), names(y_list),
+                        function(a, b) paste(b, a, sep = "_")))
+  beta <- as.vector(B); names(beta) <- nm
+  dimnames(V) <- list(nm, nm)
+  list(beta = beta, V = V, Sigma = S, n = n)
+}
 
-# Table 3: Raw shocks day-0 (ITB, XHB, VNQ)
-stargazer(reg6, reg4b, reg5b,
-          type = "text",
-          title = "Table 3: Effect of Raw Monetary Policy Shocks on Abnormal Returns (Day 0)",
-          column.labels = c("ITB", "XHB", "VNQ"),
-          dep.var.labels = "Abnormal Return",
-          covariate.labels = c("MPS (raw)"),
-          se = list(
-            sqrt(diag(vcovHC(reg6, type = "HC1"))),
-            sqrt(diag(vcovHC(reg4b, type = "HC1"))),
-            sqrt(diag(vcovHC(reg5b, type = "HC1")))
-          ),
-          digits = 4,
-          no.space = TRUE
-)
+wald1 <- function(fit, contrast) {
+  R <- numeric(length(fit$beta)); names(R) <- names(fit$beta)
+  for (nm in names(contrast)) R[nm] <- contrast[nm]
+  est <- sum(R * fit$beta)
+  se  <- sqrt(as.numeric(t(R) %*% fit$V %*% R))
+  chi <- (est / se)^2
+  data.frame(diff = round(est, 5), se = round(se, 5),
+             chisq = round(chi, 3),
+             p = signif(pchisq(chi, 1, lower.tail = FALSE), 4))
+}
+
+joint_equal <- function(fit) {  # H0: all three slopes equal
+  b <- fit$beta; V <- fit$V
+  R <- matrix(0, 2, length(b)); colnames(R) <- names(b)
+  R[1, "ITB_slope"] <- 1; R[1, "XHB_slope"] <- -1
+  R[2, "XHB_slope"] <- 1; R[2, "VNQ_slope"] <- -1
+  est <- R %*% b; Vr <- R %*% V %*% t(R)
+  chi <- as.numeric(t(est) %*% solve(Vr) %*% est)
+  c(chisq = round(chi, 3), p = signif(pchisq(chi, 2, lower.tail = FALSE), 4))
+}
+
+run_block <- function(yI, yX, yV, x, label) {
+  fit <- sur_same_X(list(ITB = yI, XHB = yX, VNQ = yV), x, robust = TRUE)
+  cat("\n================ ", label, " ================\n")
+  cat("Slopes:  ITB =", round(fit$beta["ITB_slope"], 4),
+      " XHB =", round(fit$beta["XHB_slope"], 4),
+      " VNQ =", round(fit$beta["VNQ_slope"], 4), "\n\n")
+  cat("ITB vs VNQ  (core H2 test):\n");  print(wald1(fit, c(ITB_slope=1, VNQ_slope=-1)))
+  cat("\nITB vs XHB:\n");                print(wald1(fit, c(ITB_slope=1, XHB_slope=-1)))
+  cat("\nXHB vs VNQ:\n");                print(wald1(fit, c(XHB_slope=1, VNQ_slope=-1)))
+  cat("\nJoint  (all three slopes equal):\n"); print(joint_equal(fit))
+  invisible(fit)
+}
+
+## ---- 2. Run all three specifications ----
+ed <- event_data
+
+f_day0 <- run_block(ed$ar_ITB,  ed$ar_XHB,  ed$ar_VNQ,  ed$mps_orth,
+                    "DAY 0  | orthogonalized shock")
+
+f_2day <- run_block(ed$car_ITB, ed$car_XHB, ed$car_VNQ, ed$mps_orth,
+                    "DAY 0..+1 (CAR)  | orthogonalized shock")
+
+f_raw  <- run_block(ed$ar_ITB,  ed$ar_XHB,  ed$ar_VNQ,  ed$mps_raw,
+                    "DAY 0  | RAW shock (robustness)")
 
 # =============================================
 # SCATTER PLOTS
@@ -486,7 +518,6 @@ cat("MPS orth - max: ", round(max(event_data$mps_orth), 6), "\n")
 
 # =============================================
 # SANITY CHECK 3: Do the dates actually match?
-# Pick a known FOMC date and verify the shock + return
 # =============================================
 cat("\n========== DATE ALIGNMENT CHECK ==========\n")
 
@@ -533,63 +564,6 @@ print(event_data %>%
         select(date, mps_orth, mps_raw, r_ITB, r_SP500, ar_ITB, car_ITB))
 
 
-# =============================================
-# SAVE STARGAZER TABLES TO OUTPUT FOLDER
-# =============================================
-
-# Table 1: Day-0 orthogonalized
-stargazer(reg1, reg4, reg5,
-          type = "text",
-          title = "Table 1: Effect of Monetary Policy Shocks on Abnormal Returns (Day 0)",
-          column.labels = c("ITB", "XHB", "VNQ"),
-          dep.var.labels = "Abnormal Return",
-          covariate.labels = c("MPS (orthogonalized)"),
-          se = list(
-            sqrt(diag(vcovHC(reg1, type="HC1"))),
-            sqrt(diag(vcovHC(reg4, type="HC1"))),
-            sqrt(diag(vcovHC(reg5, type="HC1")))
-          ),
-          digits = 4, no.space = TRUE,
-          out = "output/table1_day0_orth.txt"
-)
-
-# Table 2: Two-day window
-stargazer(reg2, reg9, reg10,
-          type = "text",
-          title = "Table 2: Effect of Monetary Policy Shocks on Cumulative Abnormal Returns (Day 0 to +1)",
-          column.labels = c("ITB", "XHB", "VNQ"),
-          dep.var.labels = "Cumulative Abnormal Return",
-          covariate.labels = c("MPS (orthogonalized)"),
-          se = list(
-            sqrt(diag(vcovHC(reg2, type="HC1"))),
-            sqrt(diag(vcovHC(reg9, type="HC1"))),
-            sqrt(diag(vcovHC(reg10, type="HC1")))
-          ),
-          digits = 4, no.space = TRUE,
-          out = "output/table2_2day_orth.txt"
-)
-
-# Table 3: Raw shocks
-stargazer(reg6, reg4b, reg5b,
-          type = "text",
-          title = "Table 3: Effect of Raw Monetary Policy Shocks on Abnormal Returns (Day 0)",
-          column.labels = c("ITB", "XHB", "VNQ"),
-          dep.var.labels = "Abnormal Return",
-          covariate.labels = c("MPS (raw)"),
-          se = list(
-            sqrt(diag(vcovHC(reg6, type="HC1"))),
-            sqrt(diag(vcovHC(reg4b, type="HC1"))),
-            sqrt(diag(vcovHC(reg5b, type="HC1")))
-          ),
-          digits = 4, no.space = TRUE,
-          out = "output/table3_day0_raw.txt"
-)
-
-cat("All three tables saved to output/ folder.\n")
-
-# Load your saved workspace if not already loaded
-load("data/thesis_workspace.RData")
-
 # Export the clean event dataset
 export_data <- event_data %>%
   select(
@@ -606,38 +580,6 @@ export_data <- event_data %>%
 write.csv(export_data, "output/event_data_fomc.csv", row.names = FALSE)
 cat("Exported", nrow(export_data), "FOMC events to output/event_data_fomc.csv\n")
 
-# =============================================
-# DESCRIPTIVE STATISTICS TABLE
-# =============================================
-library(dplyr)
-
-# Load workspace if needed
-# load("data/thesis_workspace.RData")
-
-stats <- event_data %>%
-  select(mps_raw, mps_orth, ar_ITB, ar_XHB, ar_VNQ, r_SP500, d_VIX) %>%
-  pivot_longer(everything(), names_to = "Variable", values_to = "Value") %>%
-  group_by(Variable) %>%
-  summarise(
-    N    = sum(!is.na(Value)),
-    Mean = round(mean(Value, na.rm = TRUE), 5),
-    SD   = round(sd(Value, na.rm = TRUE), 5),
-    Min  = round(min(Value, na.rm = TRUE), 5),
-    Max  = round(max(Value, na.rm = TRUE), 5)
-  ) %>%
-  mutate(Variable = case_when(
-    Variable == "mps_raw"  ~ "MPS (raw)",
-    Variable == "mps_orth" ~ "MPS (orthogonalized)",
-    Variable == "ar_ITB"   ~ "Abnormal return ITB",
-    Variable == "ar_XHB"   ~ "Abnormal return XHB",
-    Variable == "ar_VNQ"   ~ "Abnormal return VNQ",
-    Variable == "r_SP500"  ~ "S&P 500 return",
-    Variable == "d_VIX"    ~ "VIX change"
-  ))
-
-library(scales)  # for date_breaks / date_labels
-
-library(scales)  # for date_breaks / date_labels
 
 # =============================================
 # APPENDIX FIGURE — RAW AND ORTHOGONALIZED SHOCKS
